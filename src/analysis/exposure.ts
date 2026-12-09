@@ -36,8 +36,8 @@ function clearReports(period: SkyPeriod, maxCloud: number): boolean {
   return period.record !== null && period.record.shutter === "open" && period.record.cloud <= maxCloud;
 }
 
-function skyBoundaries(capture: Capture): Iterable<SkyPeriod> {
-  const reports = captureEntries(capture, "sky");
+function skyBoundaries(capture: Capture, segment: number): Iterable<SkyPeriod> {
+  const reports = captureEntries(capture, "sky", segment);
   const boundaries: SkyBoundary[] = [];
   for (const [index, item] of reports.entries()) {
     boundaries.push(
@@ -71,9 +71,9 @@ function skyBoundaries(capture: Capture): Iterable<SkyPeriod> {
   })();
 }
 
-function* skyTimeline(capture: Capture, maxCloud: number): Iterable<SkyPeriod> {
+function* skyTimeline(capture: Capture, segment: number, maxCloud: number): Iterable<SkyPeriod> {
   let previous: SkyPeriod | undefined;
-  for (const period of skyBoundaries(capture)) {
+  for (const period of skyBoundaries(capture, segment)) {
     if (!clearReports(period, maxCloud)) {
       continue;
     }
@@ -150,7 +150,9 @@ function duration(periods: TimeSpan[]): number {
   return periods.reduce((total, period) => total + period.untilMs - period.fromMs, 0);
 }
 
-export function exposure(capture: Capture, station: Station, plan: NightPlan, clock: ClockMap): StationExposure {
+export function exposure(
+  capture: Capture, station: Station, plan: NightPlan, clocks: ClockMap[],
+): StationExposure {
   const result: StationExposure = {
     station: station.id,
     region: station.region,
@@ -162,21 +164,26 @@ export function exposure(capture: Capture, station: Station, plan: NightPlan, cl
     return result;
   }
   const periods: TimeSpan[] = [];
-  let index = 0;
-  for (const sky of skyTimeline(capture, plan.maxCloudPercent)) {
-    while (index < clock.windows.length && clock.windows[index].right.tick <= sky.from) {
-      index++;
+  for (const [segment, clock] of clocks.entries()) {
+    if (!capture.segments[segment]?.complete) {
+      continue;
     }
-    for (let i = index; i < clock.windows.length; i++) {
-      const band = clock.windows[i];
-      if (band.left.tick >= sky.until) {
-        break;
+    let index = 0;
+    for (const sky of skyTimeline(capture, segment, plan.maxCloudPercent)) {
+      while (index < clock.windows.length && clock.windows[index].right.tick <= sky.from) {
+        index++;
       }
-      const from = Math.max(sky.from, band.left.tick);
-      const until = Math.min(sky.until, band.right.tick);
-      const safe = safeUtc(clock, band, from, until, station.maxClockErrorMs);
-      if (safe) {
-        periods.push(safe);
+      for (let i = index; i < clock.windows.length; i++) {
+        const band = clock.windows[i];
+        if (band.left.tick >= sky.until) {
+          break;
+        }
+        const from = Math.max(sky.from, band.left.tick);
+        const until = Math.min(sky.until, band.right.tick);
+        const safe = safeUtc(clock, band, from, until, station.maxClockErrorMs);
+        if (safe) {
+          periods.push(safe);
+        }
       }
     }
   }

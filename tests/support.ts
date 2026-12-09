@@ -70,3 +70,20 @@ export function standard(station: string, tick = 2000, azimuth = 359): Buffer {
     close(5),
   );
 }
+
+/** One complete post-restart session whose boot anchor sits at a new UTC instant. */
+export function session(
+  bootUtc: number,
+  streakTick = 2000,
+  event = "arc",
+  azimuth = 359,
+  span = 5000,
+): CaptureRecord[] {
+  return [
+    sync(1, 0, bootUtc, 4),
+    sky(2, 0, span),
+    streak(3, streakTick, event, azimuth),
+    sync(4, span, bootUtc + span, 4),
+    close(5, span),
+  ];
+}

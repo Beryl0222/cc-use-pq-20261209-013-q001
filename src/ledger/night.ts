@@ -14,6 +14,8 @@ export interface ManifestSource {
   bytes: number;
   digest: string;
   closeSeq: number | null;
+  restarts: number;
+  segments: Capture["segments"];
   complete: boolean;
 }
 
@@ -33,7 +35,7 @@ export interface NightReview {
     isolated: number;
     needsReview: number;
   };
-  diagnostics: Pick<Capture, "station" | "faults" | "repeats">[];
+  diagnostics: Pick<Capture, "station" | "faults" | "repeats" | "restarts" | "segments">[];
 }
 
 export function sourceSummary(capture: Capture): ManifestSource {
@@ -42,6 +44,8 @@ export function sourceSummary(capture: Capture): ManifestSource {
     bytes: capture.bytes,
     digest: capture.digest,
     closeSeq: capture.closeSeq,
+    restarts: capture.restarts,
+    segments: capture.segments,
     complete: capture.complete,
   };
 }
@@ -65,8 +69,14 @@ export function reviewNight(plan: NightPlan, captures: Capture[]): NightReview {
     sources.push(sourceSummary(capture));
     const checked = screen(capture, station, plan);
     screens.push(checked);
-    exposures.push(exposure(capture, station, plan, checked.clock));
-    diagnostics.push({ station: station.id, faults: capture.faults, repeats: capture.repeats });
+    exposures.push(exposure(capture, station, plan, checked.clocks));
+    diagnostics.push({
+      station: station.id,
+      faults: capture.faults,
+      repeats: capture.repeats,
+      restarts: capture.restarts,
+      segments: capture.segments,
+    });
   }
   const sightings = screens.flatMap(report => report.sightings);
   const groups = reconcile(sightings, plan);

@@ -25,6 +25,7 @@ type Streak = Extract<CaptureEntry, { type: "streak" }>;
 export interface Sighting {
   id: string;
   station: string;
+  segment: number;
   region: string;
   event: string;
   tick: number;
@@ -35,6 +36,11 @@ export interface Sighting {
   clock: ClockLookup;
   state: Disposition;
   evidence: { streak: Evidence; sky: Evidence[] };
+}
+
+/** Segment zero keeps the historical Station:seq identity; later segments are qualified. */
+export function sightingId(station: string, segment: number, seq: number): string {
+  return station + ":" + (segment > 0 ? segment + ":" : "") + seq;
 }
 
 type SkyMemo = { state: "known" | "sky_unreported" | "sky_overlap"; candidates: Entry<Sky>[] };
@@ -90,10 +96,10 @@ function streakValue(record: Streak): string {
   return JSON.stringify([record.tick, record.azimuth, record.elevation, record.pixels, record.magnitude]);
 }
 
-function repeatedSightings(capture: Capture): Map<number, "event_repeat" | "event_conflict"> {
+function repeatedSightings(capture: Capture, segment: number): Map<number, "event_repeat" | "event_conflict"> {
   const marks = new Map<number, "event_repeat" | "event_conflict">();
   const events = new Map<string, Entry<Streak>[]>();
-  for (const entry of captureEntries(capture, "streak")) {
+  for (const entry of captureEntries(capture, "streak", segment)) {
     const group = events.get(entry.record.event) ?? [];
     group.push(entry);
     events.set(entry.record.event, group);
@@ -117,13 +123,13 @@ function repeatedSightings(capture: Capture): Map<number, "event_repeat" | "even
 }
 
 function disposition(
-  complete: boolean, entry: Streak, clock: ClockLookup, sky: SkyMemo,
+  segmentComplete: boolean, entry: Streak, clock: ClockLookup, sky: SkyMemo,
   station: Station, plan: NightPlan, repeat?: "event_repeat" | "event_conflict",
 ): Disposition {
   if (repeat) {
     return repeat;
   }
-  if (!complete) {
+  if (!segmentComplete) {
     return "incomplete_capture";
   }
   if (clock.status !== "calibrated") {
@@ -150,7 +156,10 @@ function disposition(
 
 export interface Screening {
   station: string;
+  /** Calibration of the first segment; kept for single-session callers. */
   clock: ClockMap;
+  /** One independent clock calibration per device session. */
+  clocks: ClockMap[];
   sightings: Sighting[];
 }
 
@@ -158,26 +167,36 @@ export function screen(capture: Capture, station: Station, plan: NightPlan): Scr
   if (capture.station !== station.id) {
     throw new Error("capture station differs from screening station");
   }
-  const clock = buildClock(capture);
-  const repeatBySeq = repeatedSightings(capture);
-  const sky = new SkyLookup(captureEntries(capture, "sky"));
-  const sightings = captureEntries(capture, "streak").map(({ record, evidence }) => {
-    const time = mapTick(clock, record.tick);
-    const coverage = sky.at(record.tick);
-    return {
-      id: station.id + ":" + record.seq,
-      station: station.id,
-      region: station.region,
-      event: record.event,
-      tick: record.tick,
-      azimuth: record.azimuth,
-      elevation: record.elevation,
-      pixels: record.pixels,
-      magnitude: record.magnitude,
-      clock: time,
-      state: disposition(capture.complete, record, time, coverage, station, plan, repeatBySeq.get(record.seq)),
-      evidence: { streak: evidence, sky: coverage.candidates.map(sky => sky.evidence) },
-    };
-  });
-  return { station: station.id, clock, sightings };
+  const segmentCount = Math.max(1, capture.segments.length);
+  const segmentComplete = (index: number): boolean =>
+    capture.segments[index]?.complete ?? false;
+  const clocks = Array.from({ length: segmentCount }, (_, index) => buildClock(capture, index));
+  const sightings: Sighting[] = [];
+  for (let segment = 0; segment < segmentCount; segment++) {
+    const clock = clocks[segment];
+    const repeatBySeq = repeatedSightings(capture, segment);
+    const sky = new SkyLookup(captureEntries(capture, "sky", segment));
+    for (const { record, evidence } of captureEntries(capture, "streak", segment)) {
+      const time = mapTick(clock, record.tick);
+      const coverage = sky.at(record.tick);
+      sightings.push({
+        id: sightingId(station.id, segment, record.seq),
+        station: station.id,
+        segment,
+        region: station.region,
+        event: record.event,
+        tick: record.tick,
+        azimuth: record.azimuth,
+        elevation: record.elevation,
+        pixels: record.pixels,
+        magnitude: record.magnitude,
+        clock: time,
+        state: disposition(
+          segmentComplete(segment), record, time, coverage, station, plan, repeatBySeq.get(record.seq),
+        ),
+        evidence: { streak: evidence, sky: coverage.candidates.map(sky => sky.evidence) },
+      });
+    }
+  }
+  return { station: station.id, clock: clocks[0], clocks, sightings };
 }

@@ -6,7 +6,7 @@ import test from "node:test";
 import { jointExposure, union } from "../src/analysis/exposure.js";
 import { explain, loadNight, reviewNight } from "../src/ledger/night.js";
 import { canonical, inspectEvidence, makeEdition, verifyEdition, writeNew } from "../src/ledger/issue.js";
-import { capture, close, encode, epoch, open, plan, sky, standard, streak, sync } from "./support.js";
+import { capture, close, encode, epoch, open, plan, session, sky, standard, streak, sync } from "./support.js";
 
 test("direction across north and calibrated time agree across two stations", () => {
   const a = capture("Pine", standard("Pine", 2000, 359));
@@ -170,4 +170,71 @@ test("output paths are published once even when two operators race", async () =>
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("a restarted station keeps per-segment clocks and cannot double-claim another station", () => {
+  const night = plan();
+  const pine = encode(
+    open("Pine"),
+    ...session(epoch, 2000, "arc", 359),
+    open("Pine"),
+    // Boot six seconds later: the same local tick lands at a different UTC time.
+    ...session(epoch + 6000, 2000, "arc2", 358),
+  );
+  // Bluff's sighting at UTC 8010 can only match Pine's second session (UTC 8000).
+  const bluff = encode(
+    open("Bluff"),
+    sync(1, 0), sky(2, 0, 12000), streak(3, 8010, "arc2", 1),
+    sync(4, 12000, epoch + 12000), close(5, 12000),
+  );
+  const review = reviewNight(night, [
+    capture("Pine", pine), capture("Bluff", bluff), capture("West", standard("West")),
+  ]);
+  assert.equal(review.status, "ready");
+  const source = review.sources.find(row => row.station === "Pine")!;
+  assert.equal(source.restarts, 1);
+  assert.deepEqual(source.segments.map(row => row.complete), [true, true]);
+  const confirmed = review.groups.find(group => group.state === "confirmed")!;
+  assert.deepEqual(confirmed.members, ["Bluff:3", "Pine:1:3"]);
+  assert.ok(review.groups.some(group => group.state === "isolated" && group.members[0] === "Pine:3"));
+});
+
+test("two sessions timing the same phenomenon compete for the one cross-station sighting", () => {
+  const night = plan();
+  const pine = encode(
+    open("Pine"),
+    ...session(epoch + 1000, 1000, "arc", 359, 5000),
+    open("Pine"),
+    ...session(epoch, 2000, "arc", 359, 5000),
+  );
+  const bluff = capture("Bluff", standard("Bluff", 2010, 1));
+  const review = reviewNight(night, [capture("Pine", pine), bluff]);
+  const [group] = review.groups;
+  assert.equal(group.state, "needs_review");
+  assert.equal(group.reason, "competing_sightings");
+  assert.deepEqual(group.members.sort(), ["Bluff:3", "Pine:1:3", "Pine:3"]);
+});
+
+test("re-delivered segments preserve a ready, recomputable edition across chunk widths", () => {
+  const night = plan();
+  const oldSession = session(epoch, 2000, "arc", 359);
+  // Re-delivery of the finished first session, then the genuine new session.
+  const pineBytes = encode(
+    open("Pine"), ...oldSession,
+    open("Pine"), ...oldSession,
+    open("Pine"), ...session(epoch + 6000, 2100, "new", 359),
+  );
+  const build = (width: number) => reviewNight(night, [
+    capture("Pine", pineBytes, width, night),
+    capture("Bluff", standard("Bluff", 2013, 1), width, night),
+    capture("West", standard("West"), width, night),
+  ]);
+  const review = build(1);
+  assert.equal(review.status, "ready");
+  const pine = review.sources.find(row => row.station === "Pine")!;
+  assert.equal(pine.restarts, 1);
+  assert.equal(review.diagnostics.find(row => row.station === "Pine")!.repeats, 5);
+  const edition = makeEdition(night, review);
+  assert.deepEqual(verifyEdition(edition, night, review), { verified: true, reasons: [] });
+  assert.deepEqual(verifyEdition(edition, night, build(4096)), { verified: true, reasons: [] });
 });

@@ -62,6 +62,59 @@ try {
   assert.ok(JSON.parse(failed.stdout).reasons.includes("confirmed"));
 
   const originalCapture = await readFile(captures[1].path);
+
+  // A ridge station restarts its camera mid-night: the second session restarts
+  // its sequence and clock and is re-delivered once before the genuine tail.
+  const restartEntries = [
+    ...JSON.parse(await readFile("samples/pine.json", "utf8")),
+    ...JSON.parse(await readFile("samples/pine.json", "utf8")),
+    {
+      type: "open", station: "Pine", night: "demo-night", device: "cam-Pine",
+    },
+    {
+      type: "sync", seq: 1, tick: 0, utcMs: 1800000006000, errorMs: 4,
+    },
+    {
+      type: "sky", seq: 2, tick: 0, endTick: 5000, cloud: 20, shutter: "open",
+    },
+    {
+      type: "streak", seq: 3, tick: 2000, event: "late-arc",
+      azimuth: 359, elevation: 30, pixels: 40, magnitude: 1.4,
+    },
+    {
+      type: "sync", seq: 4, tick: 5000, utcMs: 1800000011000, errorMs: 4,
+    },
+    {
+      type: "close", seq: 5, tick: 5000,
+    },
+  ];
+  const restartEntriesPath = join(scratch, "pine-restart.json");
+  await writeFile(restartEntriesPath, JSON.stringify(restartEntries));
+  const restartWire = join(scratch, "pine-restart.wire");
+  okay("encode", "--entries", restartEntriesPath, "--out", restartWire);
+  const restartArgs = captures.flatMap(({ station, path }) => [
+    "--capture", station + "=" + (station === "Pine" ? restartWire : path),
+  ]);
+  const restartReview = okay("review", ...plan, ...restartArgs, "--chunk", "1");
+  assert.equal(restartReview.status, "ready");
+  const pineSource = restartReview.sources.find((s: { station: string }) => s.station === "Pine");
+  assert.equal(pineSource.restarts, 1);
+  assert.deepEqual(pineSource.segments.map((g: { complete: boolean }) => g.complete), [true, true]);
+  assert.equal(
+    restartReview.screens.find((s: { station: string }) => s.station === "Pine").sightings
+      .map((sighting: { id: string }) => sighting.id).includes("Pine:1:3"),
+    true,
+  );
+  assert.equal(okay("compare", ...plan, ...restartArgs, "--widths", "1,2,7,4096").same, true);
+  const lateExplain = okay("explain", ...plan, ...restartArgs, "--id", "Pine:1:3");
+  assert.ok(lateExplain.bytes.every((item: { hex: string }) => item.hex.startsWith("7e")));
+  const restartEdition = join(scratch, "restart-edition.json");
+  okay("issue", ...plan, ...restartArgs, "--out", restartEdition);
+  assert.equal(
+    okay("verify", ...plan, ...restartArgs, "--edition", restartEdition, "--chunk", "3").verified,
+    true,
+  );
+
   await writeFile(captures[1].path, originalCapture.subarray(0, -2));
   const provisional = okay("review", ...plan, ...inputs, "--chunk", "2");
   assert.equal(provisional.status, "partial");

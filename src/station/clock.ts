@@ -18,6 +18,7 @@ export interface ClockWindow {
 }
 
 export interface ClockMap {
+  segment: number;
   anchors: Anchor[];
   windows: ClockWindow[];
   repeatedTicks: number[];
@@ -27,9 +28,9 @@ export type ClockLookup =
   | { status: "calibrated"; centerMs: number; lowerMs: number; upperMs: number; evidence: Evidence[] }
   | { status: "unbounded" | "contradictory" | "too_wide"; evidence: Evidence[] };
 
-export function buildClock(capture: Capture): ClockMap {
+export function buildClock(capture: Capture, segment = 0): ClockMap {
   const groups = new Map<number, Anchor[]>();
-  for (const { record, evidence } of captureEntries(capture, "sync")) {
+  for (const { record, evidence } of captureEntries(capture, "sync", segment)) {
     const group = groups.get(record.tick) ?? [];
     group.push({ tick: record.tick, utcMs: record.utcMs, errorMs: record.errorMs, evidence });
     groups.set(record.tick, group);
@@ -66,7 +67,7 @@ export function buildClock(capture: Capture): ClockMap {
     }
     windows.push({ left, right, state });
   }
-  return { anchors, windows, repeatedTicks: gaps };
+  return { segment, anchors, windows, repeatedTicks: gaps };
 }
 
 function firstIndex<T>(rows: T[], atOrAfter: (item: T) => boolean): number {
